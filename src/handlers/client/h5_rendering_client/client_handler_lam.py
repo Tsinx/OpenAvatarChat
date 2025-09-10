@@ -73,6 +73,10 @@ class LamClientSessionDelegate(RtcClientSessionDelegate):
                         type=ChatSignalType.END,
                     )
                     self.emit_signal(signal)
+                elif msg_type == "RecordStateChange":
+                    record_on = msg.get("body", {}).get("record_on", False)
+                    self.shared_states.record_on = record_on
+                    logger.info(f"Record state changed to: {record_on}")
             except Exception as e:
                 logger.error(f"Error occurs while processing client message: {e}")
                 continue

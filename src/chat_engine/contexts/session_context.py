@@ -13,6 +13,7 @@ from chat_engine.data_models.session_info_data import SessionInfoData, IOQueueTy
 class SharedStates:
     active: bool = False
     enable_vad: bool = True
+    record_on: bool = False
 
 
 class SessionContext(object):
