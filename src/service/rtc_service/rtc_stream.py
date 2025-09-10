@@ -137,9 +137,12 @@ class RtcStream(AsyncAudioVideoStreamHandler):
         if self.client_session_delegate is None:
             return
         timestamp = self.client_session_delegate.get_timestamp()
+        logger.info(f"[DEBUG] RtcStream.receive: timestamp={timestamp[0] / timestamp[1]:.3f}, stream_start_delay={self.stream_start_delay}, frame_size={frame[1].shape if len(frame) > 1 else 'N/A'}")
         if timestamp[0] / timestamp[1] < self.stream_start_delay:
+            logger.info(f"[DEBUG] RtcStream filtering data: timestamp {timestamp[0] / timestamp[1]:.3f} < delay {self.stream_start_delay}")
             return
         _, array = frame
+        logger.info(f"[DEBUG] RtcStream putting audio data: array_shape={array.shape}, sample_rate={self.input_sample_rate}")
         self.client_session_delegate.put_data(
             EngineChannelType.AUDIO,
             array,

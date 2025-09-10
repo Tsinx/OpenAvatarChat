@@ -127,7 +127,7 @@ class HumanAudioVADContext(HandlerContext):
         self._append_to_history(clip, timestamp)
         
         # Debug log for state tracking
-        logger.debug(f"Manual VAD: current_record_on={current_record_on}, previous_record_on={self.previous_record_on}, speaking_status={self.speaking_status}")
+        # logger.debug(f"Manual VAD: current_record_on={current_record_on}, previous_record_on={self.previous_record_on}, speaking_status={self.speaking_status}")
         
         # Detect record_on state changes
         record_on_changed = current_record_on != self.previous_record_on
@@ -173,16 +173,17 @@ class HumanAudioVADContext(HandlerContext):
                     extra_args["head_sample_id"] = timestamp
                     logger.debug(f"Manual VAD: Speech end with timestamp {timestamp}")
                 
+                logger.info(f"[DEBUG] Manual VAD: Setting human_speech_end=True in extra_args: {extra_args}")
                 return output_audio, extra_args
         
         # No state change, continue with current behavior
         if self.speaking_status == SpeakingStatus.START and current_record_on:
             # Continue recording
-            logger.debug("Manual VAD: Continue recording")
+            # logger.debug("Manual VAD: Continue recording")
             return clip, {"head_sample_id": timestamp}
         
         # Not recording or no state change
-        logger.debug("Manual VAD: Not recording or no state change")
+        # logger.debug("Manual VAD: Not recording or no state change")
         return None, {}
 
 
@@ -277,7 +278,6 @@ class ManualVADHandler(HandlerBase, ABC):
             
             # Manual VAD: Use record_on state instead of speech probability
             current_record_on = context.shared_states.record_on
-            logger.debug(f"Manual VAD handle: Processing clip with record_on={current_record_on}")
             
             audio_clip, extra_args = context.update_status(current_record_on, clip, timestamp=head_sample_id)
             
@@ -297,11 +297,12 @@ class ManualVADHandler(HandlerBase, ABC):
                 context.reset()
             
             if audio_clip is not None:
-                logger.debug(f"Manual VAD: Yielding audio clip, length={len(audio_clip)}, speech_id={speech_id}")
                 output = DataBundle(output_definition)
                 output.set_main_data(np.expand_dims(audio_clip, axis=0))
                 for flag_name, flag_value in extra_args.items():
                     output.add_meta(flag_name, flag_value)
+                    if flag_name == "human_speech_end" and flag_value:
+                        logger.info(f"[DEBUG] Manual VAD: Added human_speech_end=True to output meta, speech_id={speech_id}")
                 output.add_meta("speech_id", speech_id)
                 output_chat_data = ChatData(
                     type=ChatDataType.HUMAN_AUDIO,

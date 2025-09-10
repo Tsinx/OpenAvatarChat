@@ -61,6 +61,7 @@ class ChatDataSubmitter:
         self.outputs = outputs
 
     def submit(self, data: HandlerResultType):
+        logger.info(f"[DEBUG] ChatDataSubmitter.submit: handler={self.handler_name}, data_type={type(data)}")
         ChatSession.submit_data(
             data,
             self.handler_name,
@@ -275,16 +276,22 @@ class ChatSession:
     @classmethod
     def distribute_data(cls, data: ChatData, sinks: Dict[ChatDataType, List[DataSink]],
                        outputs: Dict[Tuple[str, ChatDataType], DataSink]):
+        logger.info(f"[DEBUG] distribute_data: type={data.type}, source={data.source}, sinks_count={len(sinks.get(data.type, []))}, outputs_count={len(outputs)}")
         source_key = (data.source, data.type)
         data_sink = outputs.get(source_key, None)
         if data_sink is not None:
+            logger.info(f"[DEBUG] Sending data to output queue: {data.type}")
             data_sink.sink_queue.put_nowait(data)
         sink_list = sinks.get(data.type, [])
-        for sink in sink_list:
+        logger.info(f"[DEBUG] Distributing data to {len(sink_list)} sinks for type {data.type}")
+        for i, sink in enumerate(sink_list):
             if sink.owner == data.source:
+                logger.info(f"[DEBUG] Skipping sink {i} (owner={sink.owner}) - same as data source")
                 continue
+            logger.info(f"[DEBUG] Sending data to sink {i}: owner={sink.owner}")
             sink.sink_queue.put_nowait(data)
             if sink.consume_info.input_consume_mode == ChatDataConsumeMode.ONCE:
+                logger.info(f"[DEBUG] Breaking after first sink due to ONCE consume mode")
                 break
 
     @classmethod
@@ -298,7 +305,9 @@ class ChatSession:
     def handler_pumper(cls, session_context: SessionContext, handler_env: HandlerEnv,
                        sinks: Dict[ChatDataType, List[DataSink]],
                        outputs: Dict[Tuple[str, ChatDataType], DataSink]):
+        handler_name = handler_env.handler_info.name
         shared_states = session_context.shared_states
+        logger.info(f"[DEBUG] handler_pumper started for {handler_name}, shared_states.active={shared_states.active}")
         input_queue = handler_env.input_queue
         handler = handler_env.handler
         output_info = handler_env.output_info
@@ -307,9 +316,11 @@ class ChatSession:
         while shared_states.active:
             try:
                 input_data = input_queue.get_nowait()
+                logger.info(f"[DEBUG] handler_pumper {handler_name} got data: type={input_data.type}, source={input_data.source}")
             except (queue.Empty, asyncio.QueueEmpty):
                 time.sleep(0.03)
                 continue
+            logger.info(f"[DEBUG] handler_pumper {handler_name} calling handle method")
             handler_result = handler.handle(handler_env.context, input_data, output_info)
             if not isinstance(handler_result, Iterable):
                 handler_result = [handler_result]
@@ -353,6 +364,7 @@ class ChatSession:
         self.session_context.shared_states.active = True
         self.sort_sinks()
         for handler_name, handler_record in self.handlers.items():
+            logger.info(f"[DEBUG] Starting handler thread for {handler_name}")
             start_args = (self.session_context, handler_record.env,
                           self.data_sinks, self.outputs)
             handler_submitter = ChatDataSubmitter(
@@ -366,6 +378,7 @@ class ChatSession:
             handler_record.env.handler.start_context(self.session_context, handler_record.env.context)
             handler_record.pump_thread = threading.Thread(target=self.handler_pumper, args=start_args)
             handler_record.pump_thread.start()
+            logger.info(f"[DEBUG] Handler thread started for {handler_name}, thread_id={handler_record.pump_thread.ident}")
         input_pumper_args = (self.session_context, self.inputs, self.data_sinks, self.outputs)
         self.input_pump_thread = threading.Thread(target=self.inputs_pumper, args=input_pumper_args)
         self.input_pump_thread.start()
