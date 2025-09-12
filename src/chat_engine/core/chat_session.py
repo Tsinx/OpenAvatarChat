@@ -312,9 +312,10 @@ class ChatSession:
                 logger.info(f"[{handler_name}] This is a VolcengineRealtime handler. Attempting async connection in its dedicated thread...")
                 
                 # 在这个干净的新线程中，安全地运行异步初始化逻辑
-                asyncio.run(handler._connect_websocket_async(context))
+                asyncio.run(handler.async_handler_pumper(session_context, handler_env, sinks, outputs))
                 
-                logger.info(f"[{handler_name}] Async connection successful.")
+                logger.info(f"[{handler_name}] Async handler pumper running.")
+                return
             
             except Exception as e:
                 logger.error(f"[{handler_name}] Critical error during async setup in handler thread: {e}. This handler will be disabled.")

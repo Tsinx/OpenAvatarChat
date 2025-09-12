@@ -13,6 +13,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 from abc import ABC
 import os
+import queue
 
 # 导入火山引擎协议模块
 try:
@@ -26,6 +27,7 @@ from chat_engine.data_models.chat_data.chat_data_model import ChatData
 from chat_engine.data_models.chat_data_type import ChatDataType
 from chat_engine.data_models.runtime_data.data_bundle import DataBundle, DataBundleDefinition, DataBundleEntry
 from chat_engine.contexts.session_context import SessionContext
+from chat_engine.core.chat_session import ChatSession
 
 from engine_utils.directory_info import DirectoryInfo
 from engine_utils.general_slicer import SliceContext, slice_data
@@ -128,6 +130,40 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         self.connect_id = None
         self.session_id = str(uuid.uuid4())
         self.logid = None
+    async def async_handler_pumper(self, session_context: SessionContext, handler_env,
+                       sinks, outputs):
+        shared_states = session_context.shared_states
+        input_queue = handler_env.input_queue
+        output_info = handler_env.output_info
+        await self._connect_websocket_async(session_context)
+        loop = asyncio.get_running_loop()
+        if output_info is None:
+            output_info = {}
+        while shared_states.active:
+            try:
+                input_data = await loop.run_in_executor(None, input_queue.get, True)
+            except (queue.Empty, asyncio.TimeoutError):
+                await asyncio.sleep(0.03)
+                continue
+            
+            try:
+                # 注意：handle 现在也需要是 async def，但它可以返回一个列表或迭代器
+                handler_result = await self.handle(handler_env.context, input_data, output_info)
+                if handler_result is None:
+                    continue
+                chat_data = cls._packet_chat_data(
+                    handler_env.handler_info.name,
+                    output_info,
+                    session_context,
+                    handler_output
+                )
+                if chat_data is None:
+                    continue
+                ChatSession.distribute_data(chat_data, sinks, outputs)
+            except Exception as e:
+                logger.error(f"VolcengineRealtime handler error: {e}")
+
+        return
 
     def get_handler_info(self) -> HandlerBaseInfo:
         return HandlerBaseInfo(
@@ -225,7 +261,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         context.config = self.config
         
 
-    def handle(self, context: HandlerContext, inputs: ChatData,
+    async def handle(self, context: HandlerContext, inputs: ChatData,
                output_definitions: Dict[ChatDataType, HandlerDataInfo]):
 
         context = cast(VolcengineRealtimeContext, context)
@@ -239,15 +275,9 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             return
         
         logger.info(f"Processing audio input, type: {inputs.type}, data shape: {audio.shape if audio is not None else 'None'}")
-        return #for testing purpose
-        # 检查连接状态，连接已在start_context中建立
-        if not context.is_connected or context.websocket is None or context.websocket.closed:
+
+        if not context.is_connected or context.websocket is None:
             logger.error("WebSocket connection not available")
-            return
-            
-        # 检查会话状态
-        if not context.session_active:
-            logger.error("Session not active")
             return
         
         speech_id = inputs.data.get_meta("speech_id")
@@ -319,130 +349,15 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             # 写入int16格式的音频数据（小端序字节）
             context.audio_dump_file.write(output_audio.tobytes())
 
-        # 注释掉WebSocket相关逻辑，直接使用模拟处理进行测试
         try:
-            # 注释掉WebSocket检查，直接进行模拟处理
-            # if self.websocket and not self.websocket.closed:
-            #     logger.info(f"WebSocket connection is established and ready for speech_id: {speech_id}")
-            #     # TODO: 后续在此处实现音频数据发送和响应处理逻辑
-            # else:
-            logger.info("[TEST] Using mock processing instead of WebSocket for async testing")
-            # 直接使用模拟处理
-            asr_result = self._mock_asr_process(output_audio)
-            if asr_result:
-                # 输出人类语音识别结果
-                human_text_def = output_definitions.get(ChatDataType.HUMAN_TEXT).definition
-                human_output = DataBundle(human_text_def)
-                human_output.set_main_data(asr_result)
-                human_output.add_meta('human_text_end', False)
-                human_output.add_meta('speech_id', speech_id)
-                yield human_output
-                
-                # 模拟LLM对话结果
-                llm_result = self._mock_llm_process(asr_result)
-                if llm_result:
-                    # 输出AI回复文本
-                    avatar_text_def = output_definitions.get(ChatDataType.AVATAR_TEXT).definition
-                    avatar_text_output = DataBundle(avatar_text_def)
-                    avatar_text_output.set_main_data(llm_result)
-                    avatar_text_output.add_meta('avatar_text_end', False)
-                    avatar_text_output.add_meta('speech_id', speech_id)
-                    yield avatar_text_output
-                    
-                    # 模拟TTS结果
-                    tts_result = self._mock_tts_process(llm_result)
-                if tts_result is not None:
-                    # 输出AI语音
-                    avatar_audio_def = output_definitions.get(ChatDataType.AVATAR_AUDIO).definition
-                    avatar_audio_output = DataBundle(avatar_audio_def)
-                    avatar_audio_output.set_main_data(tts_result)
-                    avatar_audio_output.add_meta('avatar_speech_end', False)
-                    avatar_audio_output.add_meta('speech_id', speech_id)
-                    yield avatar_audio_output
-                    
-                    # 输出结束标记
-                    end_audio_output = DataBundle(avatar_audio_def)
-                    end_audio_output.set_main_data(np.zeros(shape=(1, 240), dtype=np.float32))
-                    end_audio_output.add_meta('avatar_speech_end', True)
-                    end_audio_output.add_meta('speech_id', speech_id)
-                    yield end_audio_output
-            
-            # 输出人类文本结束标记
-            human_end_output = DataBundle(human_text_def)
-            human_end_output.set_main_data('')
-            human_end_output.add_meta("human_text_end", True)
-            human_end_output.add_meta("speech_id", speech_id)
-            yield human_end_output
+            logger.info("开始发送Volcengine会话启动请求")
+            volcengine_session_start_request_result = asyncio.run(self._send_start_session(context))
+            logger.info(f"Volcengine会话启动请求完成，结果: {volcengine_session_start_request_result}")
                 
         except Exception as e:
             logger.error(f"Volcengine realtime processing error: {e}")
             
         context.output_audios.clear()
-
-    def _mock_asr_process(self, audio_data: np.ndarray) -> str:
-        """
-        回退ASR处理 - 当WebSocket连接不可用时使用
-        """
-        logger.warning(f"Using fallback ASR processing for audio data with shape: {audio_data.shape}")
-        return "连接失败，这是回退的语音识别结果"
-    
-    def _mock_llm_process(self, text: str) -> str:
-        """
-        回退LLM处理 - 当WebSocket连接不可用时使用
-        """
-        logger.warning(f"Using fallback LLM processing for text: {text}")
-        return f"连接失败，收到消息：{text}。这是回退的AI回复。"
-    
-    def _mock_tts_process(self, text: str) -> np.ndarray:
-        """
-        回退TTS处理 - 当WebSocket连接不可用时使用
-        
-        根据TTS配置生成音频数据：
-        - 采样率: self.tts_sample_rate (默认24000Hz)
-        - 声道数: self.tts_channel (默认1)
-        - 格式: self.tts_audio_format (pcm/pcm_s16le)
-        - 发音人: self.tts_speaker
-        """
-        if not self.tts_enabled:
-            logger.info("TTS is disabled, returning empty audio")
-            return np.zeros(shape=(1, 1), dtype=np.float32)
-            
-        logger.warning(f"Using fallback TTS processing for text: {text}")
-        logger.info(f"TTS config: {self.tts_audio_format}, {self.tts_sample_rate}Hz, {self.tts_channel}ch, speaker: {self.tts_speaker}")
-        
-        # 生成模拟音频数据 (1秒的静音)
-        duration = 1.0
-        samples = int(self.tts_sample_rate * duration)
-        
-        # 根据声道数生成音频
-        if self.tts_channel == 1:
-            # 单声道
-            audio_shape = (1, samples)
-        else:
-            # 多声道（虽然配置默认为1）
-            audio_shape = (self.tts_channel, samples)
-            
-        return np.zeros(shape=audio_shape, dtype=np.float32)
-    
-    def _wait_for_connection_task(self, task, context: VolcengineRealtimeContext):
-        """Wait for connection task to complete"""
-        import asyncio
-        import time
-        
-        # Wait for task to complete
-        start_time = time.time()
-        while not task.done() and (time.time() - start_time) < 30:
-            time.sleep(0.1)
-        
-        if not task.done():
-            task.cancel()
-            raise TimeoutError("Connection timeout after 30 seconds")
-        
-        # Get result or raise exception
-        try:
-            task.result()
-        except Exception as e:
-            raise e
     
     async def _connect_websocket_async(self, context: VolcengineRealtimeContext):
         """
