@@ -135,7 +135,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         shared_states = session_context.shared_states
         input_queue = handler_env.input_queue
         output_info = handler_env.output_info
-        await self._connect_websocket_async(session_context)
+        await self._connect_websocket_async(handler_env.context)
         loop = asyncio.get_running_loop()
         if output_info is None:
             output_info = {}
@@ -151,7 +151,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
                 handler_result = await self.handle(handler_env.context, input_data, output_info)
                 if handler_result is None:
                     continue
-                chat_data = cls._packet_chat_data(
+                chat_data = ChatSession._packet_chat_data(
                     handler_env.handler_info.name,
                     output_info,
                     session_context,
@@ -275,7 +275,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             return
         
         logger.info(f"Processing audio input, type: {inputs.type}, data shape: {audio.shape if audio is not None else 'None'}")
-
+        logger.info(f"[DEBUG] Volcengine handler connect state -- is connected: {context.is_connected}; web socket object: {context.websocket}")
         if not context.is_connected or context.websocket is None:
             logger.error("WebSocket connection not available")
             return
@@ -351,7 +351,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
 
         try:
             logger.info("开始发送Volcengine会话启动请求")
-            volcengine_session_start_request_result = asyncio.run(self._send_start_session(context))
+            volcengine_session_start_request_result = await self._send_start_session(context)
             logger.info(f"Volcengine会话启动请求完成，结果: {volcengine_session_start_request_result}")
                 
         except Exception as e:
@@ -363,6 +363,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         """
         建立WebSocket连接并启动会话
         """
+        
         try:
             # 构建WebSocket连接头部信息
             headers = {
