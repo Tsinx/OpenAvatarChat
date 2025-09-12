@@ -61,7 +61,6 @@ class ChatDataSubmitter:
         self.outputs = outputs
 
     def submit(self, data: HandlerResultType):
-        logger.info(f"[DEBUG] ChatDataSubmitter.submit: handler={self.handler_name}, data_type={type(data)}")
         ChatSession.submit_data(
             data,
             self.handler_name,
@@ -276,22 +275,16 @@ class ChatSession:
     @classmethod
     def distribute_data(cls, data: ChatData, sinks: Dict[ChatDataType, List[DataSink]],
                        outputs: Dict[Tuple[str, ChatDataType], DataSink]):
-        logger.info(f"[DEBUG] distribute_data: type={data.type}, source={data.source}, sinks_count={len(sinks.get(data.type, []))}, outputs_count={len(outputs)}")
         source_key = (data.source, data.type)
         data_sink = outputs.get(source_key, None)
         if data_sink is not None:
-            logger.info(f"[DEBUG] Sending data to output queue: {data.type}")
             data_sink.sink_queue.put_nowait(data)
         sink_list = sinks.get(data.type, [])
-        logger.info(f"[DEBUG] Distributing data to {len(sink_list)} sinks for type {data.type}")
         for i, sink in enumerate(sink_list):
             if sink.owner == data.source:
-                logger.info(f"[DEBUG] Skipping sink {i} (owner={sink.owner}) - same as data source")
                 continue
-            logger.info(f"[DEBUG] Sending data to sink {i}: owner={sink.owner}")
             sink.sink_queue.put_nowait(data)
             if sink.consume_info.input_consume_mode == ChatDataConsumeMode.ONCE:
-                logger.info(f"[DEBUG] Breaking after first sink due to ONCE consume mode")
                 break
 
     @classmethod
@@ -307,20 +300,32 @@ class ChatSession:
                        outputs: Dict[Tuple[str, ChatDataType], DataSink]):
         handler_name = handler_env.handler_info.name
         shared_states = session_context.shared_states
-        logger.info(f"[DEBUG] handler_pumper started for {handler_name}, shared_states.active={shared_states.active}")
         input_queue = handler_env.input_queue
         handler = handler_env.handler
         output_info = handler_env.output_info
         if output_info is None:
             output_info = {}
+        if handler_name == "VolcengineRealtime":
+            handler = handler_env.handler
+            context = handler_env.context
+            try:
+                logger.info(f"[{handler_name}] This is a VolcengineRealtime handler. Attempting async connection in its dedicated thread...")
+                
+                # 在这个干净的新线程中，安全地运行异步初始化逻辑
+                asyncio.run(handler._connect_websocket_async(context))
+                
+                logger.info(f"[{handler_name}] Async connection successful.")
+            
+            except Exception as e:
+                logger.error(f"[{handler_name}] Critical error during async setup in handler thread: {e}. This handler will be disabled.")
+                # 初始化失败，该 handler 无法工作，直接退出此线程
+                return
         while shared_states.active:
             try:
                 input_data = input_queue.get_nowait()
-                logger.info(f"[DEBUG] handler_pumper {handler_name} got data: type={input_data.type}, source={input_data.source}")
             except (queue.Empty, asyncio.QueueEmpty):
                 time.sleep(0.03)
                 continue
-            logger.info(f"[DEBUG] handler_pumper {handler_name} calling handle method")
             handler_result = handler.handle(handler_env.context, input_data, output_info)
             if not isinstance(handler_result, Iterable):
                 handler_result = [handler_result]

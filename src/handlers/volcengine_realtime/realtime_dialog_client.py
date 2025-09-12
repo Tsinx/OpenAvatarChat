@@ -4,13 +4,57 @@ import json
 
 from typing import Dict, Any
 
-import protocol
-import config
+from . import protocol
 
 
 class RealtimeDialogClient:
-    def __init__(self, config: Dict[str, Any], session_id: str, output_audio_format: str = "pcm") -> None:
-        self.config = config
+    def __init__(self, app_id: str, access_token: str, api_url: str, session_id: str, 
+                 output_audio_format: str = "pcm", **kwargs) -> None:
+        # 构建配置字典
+        self.config = {
+            'base_url': api_url,
+            'headers': {
+                "X-Api-App-ID": app_id,
+                "X-Api-Access-Key": access_token,
+                "X-Api-Resource-Id": "volc.speech.dialog",
+                "X-Api-App-Key": "PlgvMymc7f3tQnJ6",
+                "X-Api-Connect-Id": kwargs.get('connect_id', 'default_connect_id'),
+            }
+        }
+        
+        # 构建start_session_req配置
+        self.start_session_req = {
+            "asr": {
+                "audio_config": {
+                    "format": kwargs.get('format', 'pcm'),
+                    "rate": kwargs.get('rate', 16000),
+                    "language": kwargs.get('language', 'zh-CN'),
+                    "bits": kwargs.get('bits', 16)
+                },
+                "request_config": {
+                    "result_type": kwargs.get('result_type', 'full'),
+                    "show_utterances": kwargs.get('show_utterances', True),
+                    "end_smooth_window_ms": kwargs.get('end_smooth_window_ms', 1500)
+                }
+            },
+            "tts": {
+                "audio_config": {
+                    "format": kwargs.get('tts_audio_format', 'pcm_s16le'),
+                    "sample_rate": kwargs.get('tts_sample_rate', 24000),
+                    "channel": kwargs.get('tts_channel', 1)
+                },
+                "request_config": {
+                    "speaker": kwargs.get('tts_speaker', 'zh_female_vv_jupiter_bigtts')
+                }
+            },
+            "dialog": {
+                "bot_name": kwargs.get('bot_name', '豆包'),
+                "system_role": kwargs.get('system_role', '你使用活泼灵动的女声，性格开朗，热爱生活。'),
+                "speaking_style": kwargs.get('speaking_style', '你的说话风格简洁明了，语速适中，语调自然。'),
+                "dialog_id": kwargs.get('dialog_id', '')
+            }
+        }
+        
         self.logid = ""
         self.session_id = session_id
         self.output_audio_format = output_audio_format
@@ -44,8 +88,8 @@ class RealtimeDialogClient:
 
         # StartSession request
         if self.output_audio_format == "pcm_s16le":
-            config.start_session_req["tts"]["audio_config"]["format"] = "pcm_s16le"
-        request_params = config.start_session_req
+            self.start_session_req["tts"]["audio_config"]["format"] = "pcm_s16le"
+        request_params = self.start_session_req
         payload_bytes = str.encode(json.dumps(request_params))
         payload_bytes = gzip.compress(payload_bytes)
         start_session_request = bytearray(protocol.generate_header())

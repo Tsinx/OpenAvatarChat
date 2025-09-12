@@ -6,6 +6,7 @@ import asyncio
 import websockets
 import uuid
 import gzip
+import threading
 from typing import Dict, Optional, cast
 from loguru import logger
 import numpy as np
@@ -101,6 +102,13 @@ class VolcengineRealtimeContext(HandlerContext):
         self.cache = {}
         self.dialog_id = None  # 保存从火山引擎返回的dialog_id，用于上下文连续性
         self.session_active = False  # 标识当前session是否处于活跃状态
+
+        # 连接状态管理
+        self.websocket = None
+        self.is_connected = False
+        self.connection_ready_event = threading.Event()
+        self.logid = None
+        self.dialog_client = None  # RealtimeDialogClient实例
 
         self.dump_audio = True
         self.audio_dump_file = None
@@ -210,7 +218,12 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         return context
     
     def start_context(self, session_context, handler_context):
-        pass
+        """
+        启动上下文，使用RealtimeDialogClient建立连接
+        """
+        context = cast(VolcengineRealtimeContext, handler_context)
+        context.config = self.config
+        
 
     def handle(self, context: HandlerContext, inputs: ChatData,
                output_definitions: Dict[ChatDataType, HandlerDataInfo]):
@@ -226,61 +239,16 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             return
         
         logger.info(f"Processing audio input, type: {inputs.type}, data shape: {audio.shape if audio is not None else 'None'}")
-        
-        # 注释掉WebSocket连接建立逻辑，测试异步问题
-        # if not hasattr(self, 'websocket') or self.websocket is None or self.websocket.closed:
-        #     try:
-        #         # 使用线程来处理异步连接，避免事件循环问题
-        #         import threading
-        #         import asyncio
-        #         
-        #         def connect_in_thread():
-        #             try:
-        #                 asyncio.run(self._connect_websocket())
-        #                 logger.info("WebSocket connection established in thread")
-        #             except Exception as e:
-        #                 logger.error(f"Failed to establish WebSocket connection in thread: {e}")
-        #         
-        #         # 启动连接线程
-        #         connect_thread = threading.Thread(target=connect_in_thread, daemon=True)
-        #         connect_thread.start()
-        #         connect_thread.join(timeout=10)  # 等待最多10秒
-        #         
-        #         if connect_thread.is_alive():
-        #             logger.error("WebSocket connection timeout")
-        #             return
-        #             
-        #     except Exception as e:
-        #         logger.error(f"Failed to establish WebSocket connection: {e}")
-        #         return
-        logger.info("[TEST] Skipping WebSocket connection for async testing")
-        # 注释掉session建立逻辑，测试异步问题
-        # elif self.is_connected and (not hasattr(self, 'context') or not self.context or not self.context.session_active):
-        #     logger.info("WebSocket connected but no active session, starting new session")
-        #     try:
-        #         import threading
-        #         import asyncio
-        #         
-        #         def start_session_in_thread():
-        #             try:
-        #                 asyncio.run(self._send_start_session())
-        #                 logger.info("New session started successfully")
-        #             except Exception as e:
-        #                 logger.error(f"Error starting new session in thread: {e}")
-        #         
-        #         # 启动session线程
-        #         session_thread = threading.Thread(target=start_session_in_thread, daemon=True)
-        #         session_thread.start()
-        #         session_thread.join(timeout=5)  # 等待最多5秒
-        #         
-        #         if session_thread.is_alive():
-        #             logger.error("Start session timeout")
-        #             return
-        #             
-        #     except Exception as e:
-        #         logger.error(f"Error starting new session: {e}")
-        #         return
-        logger.info("[TEST] Skipping session start for async testing")
+        return #for testing purpose
+        # 检查连接状态，连接已在start_context中建立
+        if not context.is_connected or context.websocket is None or context.websocket.closed:
+            logger.error("WebSocket connection not available")
+            return
+            
+        # 检查会话状态
+        if not context.session_active:
+            logger.error("Session not active")
+            return
         
         speech_id = inputs.data.get_meta("speech_id")
         if (speech_id is None):
@@ -321,42 +289,6 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             session_active = self.context.session_active if context_exists else False
             
             logger.info(f"[DEBUG] Session state check: has_self_context={has_self_context}, context_exists={context_exists}, session_active={session_active}")
-            
-            # 注释掉session结束逻辑，测试异步问题
-            # if has_self_context and context_exists and session_active:
-            #     logger.info("[DEBUG] All conditions met, starting session finish process")
-            #     try:
-            #         import threading
-            #         import asyncio
-            #         
-            #         def finish_session_in_thread():
-            #             try:
-            #                 logger.info("[DEBUG] Starting _send_finish_session in thread")
-            #                 asyncio.run(self._send_finish_session())
-            #                 logger.info("[DEBUG] Session finished successfully due to speech end")
-            #             except Exception as e:
-            #                 logger.error(f"[DEBUG] Error finishing session on speech end: {e}")
-            #                 import traceback
-            #                 logger.error(f"[DEBUG] Traceback: {traceback.format_exc()}")
-            #         
-            #         # 启动结束session线程
-            #         logger.info("[DEBUG] Creating finish session thread")
-            #         finish_thread = threading.Thread(target=finish_session_in_thread, daemon=True)
-            #         finish_thread.start()
-            #         logger.info("[DEBUG] Finish session thread started, waiting for completion")
-            #         finish_thread.join(timeout=5)  # 等待最多5秒
-            #         
-            #         if finish_thread.is_alive():
-            #             logger.error("[DEBUG] Finish session timeout after 5 seconds")
-            #         else:
-            #             logger.info("[DEBUG] Finish session thread completed")
-            #             
-            #     except Exception as e:
-            #         logger.error(f"[DEBUG] Error in finish session thread management: {e}")
-            #         import traceback
-            #         logger.error(f"[DEBUG] Traceback: {traceback.format_exc()}")
-            # else:
-            #     logger.warning(f"[DEBUG] Session finish conditions not met: has_self_context={has_self_context}, context_exists={context_exists}, session_active={session_active}")
             logger.info("[TEST] Skipping session finish for async testing")
         
         if not speech_end:
@@ -492,7 +424,27 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             
         return np.zeros(shape=audio_shape, dtype=np.float32)
     
-    async def _connect_websocket(self):
+    def _wait_for_connection_task(self, task, context: VolcengineRealtimeContext):
+        """Wait for connection task to complete"""
+        import asyncio
+        import time
+        
+        # Wait for task to complete
+        start_time = time.time()
+        while not task.done() and (time.time() - start_time) < 30:
+            time.sleep(0.1)
+        
+        if not task.done():
+            task.cancel()
+            raise TimeoutError("Connection timeout after 30 seconds")
+        
+        # Get result or raise exception
+        try:
+            task.result()
+        except Exception as e:
+            raise e
+    
+    async def _connect_websocket_async(self, context: VolcengineRealtimeContext):
         """
         建立WebSocket连接并启动会话
         """
@@ -510,7 +462,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             logger.info(f"Headers: {headers}")
             
             # 建立WebSocket连接
-            self.websocket = await websockets.connect(
+            context.websocket = await websockets.connect(
                 self.api_url,
                 additional_headers=headers,
                 ping_interval=30,  # 30秒心跳
@@ -518,33 +470,30 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
                 close_timeout=10   # 10秒关闭超时
             )
             
-            self.is_connected = True
+            context.is_connected = True
             
             # 从响应头获取logid
-            if hasattr(self.websocket, 'response_headers'):
-                self.logid = self.websocket.response_headers.get('X-Tt-Logid')
-                if self.logid:
-                    logger.info(f"WebSocket connected successfully, logid: {self.logid}")
+            if hasattr(context.websocket, 'response_headers'):
+                context.logid = context.websocket.response_headers.get('X-Tt-Logid')
+                if context.logid:
+                    logger.info(f"WebSocket connected successfully, logid: {context.logid}")
                 else:
                     logger.info("WebSocket connected successfully, no logid received")
             else:
                 logger.info("WebSocket connected successfully")
             
             # 发送StartConnection请求
-            await self._send_start_connection()
-            
-            # 发送StartSession请求
-            await self._send_start_session()
+            await self._send_start_connection(context)
             
             logger.info("WebSocket connection and session established successfully")
                 
         except Exception as e:
             logger.error(f"Failed to connect to WebSocket: {e}")
-            self.is_connected = False
-            self.websocket = None
+            context.is_connected = False
+            context.websocket = None
             raise
     
-    async def _send_start_connection(self):
+    async def _send_start_connection(self, context: VolcengineRealtimeContext):
         """发送StartConnection请求"""
         start_connection_request = bytearray(protocol.generate_header())
         start_connection_request.extend(int(1).to_bytes(4, 'big'))
@@ -552,16 +501,16 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         payload_bytes = gzip.compress(payload_bytes)
         start_connection_request.extend((len(payload_bytes)).to_bytes(4, 'big'))
         start_connection_request.extend(payload_bytes)
-        await self.websocket.send(start_connection_request)
-        response = await self.websocket.recv()
+        await context.websocket.send(start_connection_request)
+        response = await context.websocket.recv()
         result = protocol.parse_response(response)
         logger.info(f"StartConnection response: {result}")
         
         # 处理连接结果
-        self._handle_connection_result(result)
+        self._handle_connection_result(context, result)
         return result
     
-    def _handle_connection_result(self, result: dict):
+    def _handle_connection_result(self, context: VolcengineRealtimeContext, result: dict):
         """处理连接结果"""
         event = result.get('event')
         
@@ -572,8 +521,8 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
                 # 去除可能的字节字符串标记
                 if session_id.startswith("b'") and session_id.endswith("'"):
                     session_id = session_id[2:-1]
-                self.session_id = session_id
-                logger.info(f"Session ID set to: {self.session_id}")
+                context.local_session_id = session_id
+                logger.info(f"Session ID set to: {context.local_session_id}")
         
         elif event == 51:  # ConnectionFailed - 建立连接失败
             error_msg = "Connection failed"
@@ -585,12 +534,12 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         
         elif event == 52:  # ConnectionFinished - 连接结束
             logger.info("Connection finished")
-            self.is_connected = False
+            context.is_connected = False
         
         else:
             logger.warning(f"Unknown connection event: {event}")
     
-    async def _send_start_session(self):
+    async def _send_start_session(self, context: VolcengineRealtimeContext):
         """发送StartSession请求"""
         # 构建会话启动请求参数
         start_session_req = {
@@ -618,8 +567,8 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         
         # 添加dialog_id（优先使用context中保存的dialog_id，实现上下文连续性）
         dialog_id_to_use = None
-        if hasattr(self, 'context') and self.context and self.context.dialog_id:
-            dialog_id_to_use = self.context.dialog_id
+        if context.dialog_id:
+            dialog_id_to_use = context.dialog_id
             logger.info(f"Using saved dialog_id from context: {dialog_id_to_use}")
         elif self.config.dialog_id:
             dialog_id_to_use = self.config.dialog_id
@@ -632,17 +581,17 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         payload_bytes = gzip.compress(payload_bytes)
         start_session_request = bytearray(protocol.generate_header())
         start_session_request.extend(int(100).to_bytes(4, 'big'))
-        start_session_request.extend((len(self.session_id)).to_bytes(4, 'big'))
-        start_session_request.extend(str.encode(self.session_id))
+        start_session_request.extend((len(str(context.local_session_id))).to_bytes(4, 'big'))
+        start_session_request.extend(str.encode(str(context.local_session_id)))
         start_session_request.extend((len(payload_bytes)).to_bytes(4, 'big'))
         start_session_request.extend(payload_bytes)
-        await self.websocket.send(start_session_request)
-        response = await self.websocket.recv()
+        await context.websocket.send(start_session_request)
+        response = await context.websocket.recv()
         result = protocol.parse_response(response)
         logger.info(f"StartSession response: {result}")
         
         # 处理会话结果
-        self._handle_session_result(result)
+        self._handle_session_result(context, result)
         return result
     
     async def _send_finish_session(self):
@@ -703,7 +652,7 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
                 self.context.session_active = False
                 logger.info("[DEBUG] Session marked as inactive due to error")
     
-    def _handle_session_result(self, result: dict):
+    def _handle_session_result(self, context: VolcengineRealtimeContext, result: dict):
         """处理会话结果"""
         event = result.get('event')
         logger.info(f"[DEBUG] _handle_session_result called with event: {event}, result: {result}")
@@ -711,20 +660,16 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         if event == 150:  # SessionStarted - 成功启动会话
             logger.info("[DEBUG] Session started successfully (event 150)")
             # 标记session为活跃状态
-            if hasattr(self, 'context') and self.context:
-                self.context.session_active = True
-                logger.info("[DEBUG] Session marked as active")
-            else:
-                logger.warning("[DEBUG] Cannot mark session as active - no context available")
+            context.session_active = True
+            logger.info("[DEBUG] Session marked as active")
             
             payload_msg = result.get('payload_msg', {})
             if isinstance(payload_msg, dict) and 'dialog_id' in payload_msg:
                 dialog_id = payload_msg['dialog_id']
                 logger.info(f"[DEBUG] Dialog ID received: {dialog_id}")
                 # 保存dialog_id到上下文中供后续使用，实现上下文连续性
-                if hasattr(self, 'context') and self.context:
-                    self.context.dialog_id = dialog_id
-                    logger.info(f"[DEBUG] Dialog ID saved to context for future sessions")
+                context.dialog_id = dialog_id
+                logger.info(f"[DEBUG] Dialog ID saved to context for future sessions")
         
         elif event == 151:  # SessionFailed - 启动会话失败
             error_msg = "Session failed to start"
@@ -928,39 +873,5 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         if context.audio_dump_file:
             context.audio_dump_file.close()
         
-        # 注释掉WebSocket关闭逻辑，测试异步问题
-        # if self.is_connected:
-        #     try:
-        #         # 直接设置连接状态为False，避免异步关闭导致的事件循环问题
-        #         if self.websocket:
-        #             try:
-        #                 # 尝试同步关闭WebSocket连接
-        #                 import asyncio
-        #                 loop = None
-        #                 try:
-        #                     loop = asyncio.get_running_loop()
-        #                 except RuntimeError:
-        #                     # 没有运行中的事件循环，创建新的
-        #                     pass
-        #                 
-        #                 if loop and not loop.is_closed():
-        #                     # 如果有运行中的事件循环，创建任务
-        #                     asyncio.create_task(self._close_websocket())
-        #                 else:
-        #                     # 直接设置状态，避免异步操作
-        #                     self.websocket = None
-        #                     self.is_connected = False
-        #                     logger.info("WebSocket connection marked as closed")
-        #             except Exception as e:
-        #                 logger.warning(f"Could not close WebSocket gracefully: {e}")
-        #                 # 强制设置状态
-        #                 self.websocket = None
-        #                 self.is_connected = False
-        #                 
-        #     except Exception as e:
-        #         logger.error(f"Error during WebSocket cleanup: {e}")
-        #         # 确保状态被重置
-        #         self.websocket = None
-        #         self.is_connected = False
         
         logger.info('[TEST] Volcengine realtime context destroyed (async operations disabled)')

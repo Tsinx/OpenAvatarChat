@@ -16,7 +16,7 @@ default:
         module: client/h5_rendering_client/client_handler_lam
         asset_path: "lam_samples/barbara.zip"
         # max time a session will last for
-        connection_ttl: 900
+        connection_ttl: 2400
       ManualVad:
         module: vad/mamual_vad/vad_handler_mamual
         # Manual VAD doesn't need speaking_threshold
@@ -42,11 +42,11 @@ default:
         enable_video_input: False # ensure your llm support video input
         history_length: 20
         # model_name: "gemini-2.0-flash"
-        system_prompt: "请你扮演一个 AI 助手，用简短的两三句对话来回答用户的问题，并在对话内容中加入合适的标点符号，不需要讨论标点符号相关的内容"
+        system_prompt: "请你扮演重庆交通大学《港口物流》课程的数字人 AI 助教杨良瑶(取自唐代广南管内经略使、市舶使杨良瑶)，用专业、略带幽默但不失简洁的对话回答用户的问题，并在对话内容中加入合适的标点符号，不需要讨论标点符号相关的内容"
         api_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
         # api_url: 'http://127.0.0.1:11434/v1' # ollama
         # api_url: 'https://generativelanguage.googleapis.com/v1beta/openai/'
-        # api_key: "" # default=os.getenv("DASHSCOPE_API_KEY")
+        api_key: "sk-41ba3199f74b49d7b7717e1292c85d89" # default=os.getenv("DASHSCOPE_API_KEY")
       # Dify:
       #   enabled: True
       #   module: llm/dify/llm_handler_dify
