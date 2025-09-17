@@ -17,6 +17,12 @@ from chat_engine.data_models.chat_data_type import ChatDataType
 from chat_engine.contexts.session_context import SessionContext
 from chat_engine.data_models.runtime_data.data_bundle import DataBundle, DataBundleDefinition, DataBundleEntry
 from engine_utils.directory_info import DirectoryInfo
+import os
+import dashscope
+import pyaudio
+import time
+import base64
+import numpy as np
 
 class TTSConfig(HandlerBaseConfigModel, BaseModel):
     ref_audio_path: str = Field(default=None)
@@ -127,13 +133,22 @@ class HandlerTTS(HandlerBase, ABC):
                         continue
                     logger.info('current sentence' + sentence)
                     
-                    communicate = edge_tts.Communicate(sentence, self.voice)
+                    responses = dashscope.audio.qwen_tts.SpeechSynthesizer.call(
+                            model="qwen-tts",
+                            api_key=os.getenv("DASHSCOPE_API_KEY"),
+                            text=text,
+                            voice="Ethan",
+                            stream=True
+                        )
                     data = b''
 
-                    for chunk in communicate.stream_sync():
-                        if chunk['type'] == 'audio':
+                    for chunk in responses:
+                        audio_string = chunk["output"]["audio"]["data"]
+                        if audio_string:
+                            wav_bytes = base64.b64decode(audio_string)
+                            audio_np = np.frombuffer(wav_bytes, dtype=np.int16)
                             # tts_audio = chunk['data']
-                            data += chunk['data']
+                            data += audio_np
                     
                     output_audio = librosa.load(io.BytesIO(data), sr=None)[0]
                     output_audio = output_audio[np.newaxis, ...]

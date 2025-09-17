@@ -1,0 +1,63 @@
+default:
+  logger:
+    log_level: "INFO"
+  service:
+    host: "0.0.0.0"
+    port: 8282
+    cert_file: "ssl_certs/localhost.crt"
+    cert_key: "ssl_certs/localhost.key"
+  chat_engine:
+    model_root: "models"
+    concurrent_limit: 5
+    handler_search_path:
+      - "src/handlers"
+    handler_configs:
+      LamClient:
+        module: client/h5_rendering_client/client_handler_lam
+        asset_path: "lam_samples/barbara.zip"
+        # max time a session will last for
+        connection_ttl: 2400
+      ManualVad:
+        module: vad/mamual_vad/vad_handler_mamual
+        # Manual VAD doesn't need speaking_threshold
+        # speaking_threshold: 0.5  # Not used in manual VAD
+        start_delay: 2048
+        end_delay: 5000
+        buffer_look_back: 5000
+        speech_padding: 512
+      Qwen3ASRFlash:
+        enabled: True
+        module: asr/qwen3_asr_flash/asr_handler_qwen3_asr_flash
+        model_name: "qwen3-asr-flash"
+      CosyVoice:
+        enabled: True
+        module: tts/bailian_tts/tts_handler_cosyvoice_bailian
+        voice: "longxiaocheng"
+        model_name: "cosyvoice-v1"
+        # api_key: "" # default=os.getenv("DASHSCOPE_API_KEY")
+      LLMOpenAICompatible:
+        enabled: True
+        module: llm/openai_compatible/llm_handler_openai_compatible
+        model_name: "qwen-plus"
+        enable_video_input: False # ensure your llm support video input
+        history_length: 20
+        # model_name: "gemini-2.0-flash"
+        system_prompt: "请你扮演重庆交通大学《港口物流》课程的数字人 AI 助教杨良瑶(取自唐代广南管内经略使、市舶使杨良瑶)，用专业、简洁的对话回答用户的问题，并在对话内容中加入合适的标点符号，不需要讨论标点符号相关的内容"
+        api_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        # api_url: 'http://127.0.0.1:11434/v1' # ollama
+        # api_url: 'https://generativelanguage.googleapis.com/v1beta/openai/'
+        api_key: "sk-41ba3199f74b49d7b7717e1292c85d89" # default=os.getenv("DASHSCOPE_API_KEY")
+      # Dify:
+      #   enabled: True
+      #   module: llm/dify/llm_handler_dify
+      #   api_key: app-J3LiQRqh4MrOOvS6vpyrgIOW
+      #   api_url: 'http://localhost/v1'
+      LAM_Driver:
+        module: avatar/lam/avatar_handler_lam_audio2expression
+      #LiteAvatar:
+      #  module: avatar/liteavatar/avatar_handler_liteavatar
+      #  avatar_name: 20250408/sample_data
+      #  fps: 25
+      #  debug: false
+      #  enable_fast_mode: false
+      #  use_gpu: true

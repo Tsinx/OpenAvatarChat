@@ -95,7 +95,7 @@ class VolcengineRealtimeContext(HandlerContext):
     def __init__(self, session_id: str):
         super().__init__(session_id)
         self.config = None
-        self.local_session_id = 0
+        self.local_session_id = 0  # 本地session_id，用于与火山引擎API通信
         self.output_audios = []
         self.audio_slice_context = SliceContext.create_numpy_slice_context(
             slice_size=16000,
@@ -128,42 +128,44 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         self.websocket = None
         self.is_connected = False
         self.connect_id = None
-        self.session_id = str(uuid.uuid4())
+        self.session_id = str(uuid.uuid4())  # 通用session_id，用于标识整个会话
         self.logid = None
-    async def async_handler_pumper(self, session_context: SessionContext, handler_env,
-                       sinks, outputs):
+    async def async_handler_pumper(self, session_context: SessionContext, handler_env, sinks, outputs):
+        context = cast(VolcengineRealtimeContext, handler_env.context)
+        
+        # 步骤1：建立长期连接
+        try:
+            logger.info(f"[{self.get_handler_info().name}] Pumper started, establishing persistent connection...")
+            await self._connect_websocket_async(context)
+            logger.info(f"[{self.get_handler_info().name}] Persistent connection successful.")
+        except Exception as e:
+            logger.error(f"[{self.get_handler_info().name}] FAILED to establish persistent connection. Pumper thread will exit. Error: {e}")
+            return
+
+        # 步骤2：进入主数据处理循环
         shared_states = session_context.shared_states
+        loop = asyncio.get_running_loop()
         input_queue = handler_env.input_queue
         output_info = handler_env.output_info
-        await self._connect_websocket_async(handler_env.context)
-        loop = asyncio.get_running_loop()
-        if output_info is None:
-            output_info = {}
+        
         while shared_states.active:
             try:
-                input_data = await loop.run_in_executor(None, input_queue.get, True)
+                input_data = await loop.run_in_executor(None, input_queue.get, True, 0.1)
             except (queue.Empty, asyncio.TimeoutError):
                 await asyncio.sleep(0.03)
                 continue
             
             try:
-                # 注意：handle 现在也需要是 async def，但它可以返回一个列表或迭代器
-                handler_result = await self.handle(handler_env.context, input_data, output_info)
-                if handler_result is None:
-                    continue
-                chat_data = ChatSession._packet_chat_data(
-                    handler_env.handler_info.name,
-                    output_info,
-                    session_context,
-                    handler_output
-                )
-                if chat_data is None:
-                    continue
-                ChatSession.distribute_data(chat_data, sinks, outputs)
+                # 直接 await 异步的 handle 方法
+                # handle 现在是一个异步生成器，我们需要迭代它来获取结果
+                async for result_data in self.handle(context, input_data, output_info):
+                    # 注意：分发逻辑现在移动到这里，因为 handle 会 yield 结果
+                    if result_data:
+                         ChatSession.distribute_data(result_data, sinks, outputs)
             except Exception as e:
-                logger.error(f"VolcengineRealtime handler error: {e}")
+                logger.error(f"[{self.get_handler_info().name}] Error during handle() call: {e}")
 
-        return
+        logger.info(f"[{self.get_handler_info().name}] Pumper loop finished.")
 
     def get_handler_info(self) -> HandlerBaseInfo:
         return HandlerBaseInfo(
@@ -261,104 +263,83 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
         context.config = self.config
         
 
-    async def handle(self, context: HandlerContext, inputs: ChatData,
-               output_definitions: Dict[ChatDataType, HandlerDataInfo]):
-
-        context = cast(VolcengineRealtimeContext, context)
-        logger.info(f"[DEBUG] Volcengine handler received input type: {inputs.type}, expected: {ChatDataType.HUMAN_AUDIO}")
-        logger.info(f"[DEBUG] Type comparison result: {inputs.type == ChatDataType.HUMAN_AUDIO}")
-        if inputs.type == ChatDataType.HUMAN_AUDIO:
-            audio = inputs.data.get_main_data()
-            logger.info(f"[DEBUG] Successfully got audio data from inputs")
-        else:
-            logger.warning(f"[DEBUG] Volcengine handler skipping non-HUMAN_AUDIO input: {inputs.type}")
+    async def handle(self, context: VolcengineRealtimeContext, inputs: ChatData,
+                     output_definitions: Dict[ChatDataType, HandlerDataInfo]):
+        
+        # 1. 数据校验和准备 (这部分逻辑不变)
+        if inputs.type != ChatDataType.HUMAN_AUDIO:
             return
         
-        logger.info(f"Processing audio input, type: {inputs.type}, data shape: {audio.shape if audio is not None else 'None'}")
-        logger.info(f"[DEBUG] Volcengine handler connect state -- is connected: {context.is_connected}; web socket object: {context.websocket}")
-        if not context.is_connected or context.websocket is None:
-            logger.error("WebSocket connection not available")
+        audio = inputs.data.get_main_data()
+        if audio is None:
             return
         
-        speech_id = inputs.data.get_meta("speech_id")
-        if (speech_id is None):
-            speech_id = context.session_id
-
-        if audio is not None:
-            audio = audio.squeeze()
-            logger.info('audio in')
-            
-            # 音频格式转换：将float32转换为int16小端序格式以符合火山引擎要求
-            if audio.dtype == np.float32:
-                # 将float32范围[-1.0, 1.0]转换为int16范围[-32768, 32767]
-                audio = np.clip(audio, -1.0, 1.0)
-                audio = (audio * 32767).astype(np.int16)
-                logger.info(f'Audio format converted from float32 to int16, shape: {audio.shape}')
-            elif audio.dtype != np.int16:
-                # 其他格式也转换为int16
-                audio = audio.astype(np.int16)
-                logger.info(f'Audio format converted to int16, shape: {audio.shape}')
-            
-            # 保留原有的流式音频处理逻辑
-            for audio_segment in slice_data(context.audio_slice_context, audio):
-                if audio_segment is None or audio_segment.shape[0] == 0:
-                    continue
+        # 缓冲音频数据
+        for audio_segment in slice_data(context.audio_slice_context, audio):
+            if audio_segment is not None and audio_segment.shape[0] > 0:
                 context.output_audios.append(audio_segment)
 
+        # 2. 检查是否是发言结束的标志
         speech_end = inputs.data.get_meta("human_speech_end", False)
-        logger.info(f"[DEBUG] Volcengine: Checking speech_end={speech_end}, speech_id={speech_id}")
-        logger.info(f"[DEBUG] Volcengine: Input data meta: {inputs.data.metadata}")
-        logger.debug(f"DEBUG: speech_end={speech_end}, speech_id={speech_id}")
-        
-        if speech_end:
-            logger.info(f"[DEBUG] Speech end detected for speech_id: {speech_id}")
-            
-            # 详细检查session状态
-            has_self_context = hasattr(self, 'context')
-            context_exists = self.context is not None if has_self_context else False
-            session_active = self.context.session_active if context_exists else False
-            
-            logger.info(f"[DEBUG] Session state check: has_self_context={has_self_context}, context_exists={context_exists}, session_active={session_active}")
-            logger.info("[TEST] Skipping session finish for async testing")
-        
         if not speech_end:
-            return
+            return # 如果不是结束，就继续缓冲，不执行任何操作
 
-        # 保留原有的音频拼接逻辑
-        remainder_audio = context.audio_slice_context.flush()
-        if remainder_audio is not None:
-            if remainder_audio.shape[0] < context.audio_slice_context.slice_size:
-                remainder_audio = np.concatenate(
-                    [remainder_audio,
-                     np.zeros(shape=(context.audio_slice_context.slice_size - remainder_audio.shape[0]))])
-                context.output_audios.append(remainder_audio)
-        
-        output_audio = np.concatenate(context.output_audios)
-        
-        # 确保最终音频数据为int16格式（小端序）
-        if output_audio.dtype != np.int16:
-            if output_audio.dtype == np.float32:
-                output_audio = np.clip(output_audio, -1.0, 1.0)
-                output_audio = (output_audio * 32767).astype(np.int16)
-            else:
-                output_audio = output_audio.astype(np.int16)
-            logger.info(f'Final audio format ensured as int16, shape: {output_audio.shape}')
-        
-        if context.audio_dump_file is not None:
-            logger.info('dump audio')
-            # 写入int16格式的音频数据（小端序字节）
-            context.audio_dump_file.write(output_audio.tobytes())
-
+        # 3. 如果是发言结束，则执行完整的“发送回合”逻辑
         try:
-            logger.info("开始发送Volcengine会话启动请求")
-            volcengine_session_start_request_result = await self._send_start_session(context)
-            logger.info(f"Volcengine会话启动请求完成，结果: {volcengine_session_start_request_result}")
-                
-        except Exception as e:
-            logger.error(f"Volcengine realtime processing error: {e}")
+            # 拼接所有音频数据
+            remainder_audio = context.audio_slice_context.flush()
+            if remainder_audio is not None:
+                context.output_audios.append(remainder_audio)
             
-        context.output_audios.clear()
-    
+            if not context.output_audios:
+                logger.warning("Speech end detected but no audio data buffered.")
+                return
+
+            output_audio_np = np.concatenate(context.output_audios)
+            
+            # 格式转换
+            if output_audio_np.dtype != np.int16:
+                output_audio_np = (np.clip(output_audio_np, -1.0, 1.0) * 32767).astype(np.int16)
+            
+            # 调用封装好的“单次回合”处理函数
+            # 注意：我们将在这里等待整个发送流程完成
+            await self._process_single_turn_async(context, output_audio_np.tobytes())
+            
+            # TODO: 在这里添加接收服务器响应的逻辑
+            # async for response in self._receive_responses_async(context):
+            #     yield self._process_server_response(response, ...)
+
+        except Exception as e:
+            logger.error(f"Error processing audio turn: {e}")
+        finally:
+            # 无论成功失败，清空缓冲区为下一轮做准备
+            context.output_audios.clear()
+            context.audio_slice_context.flush()
+
+    async def _process_single_turn_async(self, context: VolcengineRealtimeContext, audio_bytes: bytes):
+        if not context.is_connected or context.websocket is None:
+            raise ConnectionError("WebSocket connection not available")
+        
+        try:
+            # 步骤 1: 开始会话
+            logger.info("Starting a new Volcengine session...")
+            await self._send_start_session(context)
+            logger.info("Volcengine session started.")
+
+            # 步骤 2: 发送音频
+            logger.info(f"Sending {len(audio_bytes)} bytes of audio...")
+            await self._send_audio_to_volcengine(context, audio_bytes)
+            logger.info("Audio sent.")
+
+            # 步骤 3: 结束会话 (告知服务器“我说完了”)
+            logger.info("Finishing Volcengine session...")
+            await self._send_finish_session(context)
+            logger.info("Finish session request sent. Waiting for server response...")
+            
+        except Exception as e:
+            logger.error(f"Failed during single turn processing: {e}")
+            raise # 将异常抛出，让 handle 方法捕获
+
     async def _connect_websocket_async(self, context: VolcengineRealtimeContext):
         """
         建立WebSocket连接并启动会话
@@ -402,6 +383,8 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             await self._send_start_connection(context)
             
             logger.info("WebSocket connection and session established successfully")
+            result = await self._send_finish_session(context)
+            logger.info(f"Finish session result: {result}")
                 
         except Exception as e:
             logger.error(f"Failed to connect to WebSocket: {e}")
@@ -438,7 +421,8 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
                 if session_id.startswith("b'") and session_id.endswith("'"):
                     session_id = session_id[2:-1]
                 context.local_session_id = session_id
-                logger.info(f"Session ID set to: {context.local_session_id}")
+                logger.info(f"Local session ID set to: {context.local_session_id}")
+                logger.info(f"General session ID: {self.session_id}")
         
         elif event == 51:  # ConnectionFailed - 建立连接失败
             error_msg = "Connection failed"
@@ -457,6 +441,11 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
     
     async def _send_start_session(self, context: VolcengineRealtimeContext):
         """发送StartSession请求"""
+        # 生成新的唯一local_session_id
+        import time
+        context.local_session_id = str(int(time.time() * 1000000))  # 使用微秒时间戳确保唯一性
+        logger.info(f"Generated new local_session_id for session: {context.local_session_id}")
+        
         # 构建会话启动请求参数
         start_session_req = {
             "asr": {
@@ -541,12 +530,12 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             finish_session_request.extend(int(102).to_bytes(4, 'big'))
             payload_bytes = str.encode("{}")
             payload_bytes = gzip.compress(payload_bytes)
-            finish_session_request.extend((len(self.session_id)).to_bytes(4, 'big'))
-            finish_session_request.extend(str.encode(self.session_id))
+            finish_session_request.extend((len(str(self.context.local_session_id))).to_bytes(4, 'big'))
+            finish_session_request.extend(str.encode(str(self.context.local_session_id)))
             finish_session_request.extend((len(payload_bytes)).to_bytes(4, 'big'))
             finish_session_request.extend(payload_bytes)
             
-            logger.info(f"[DEBUG] Sending finish session request, session_id: {self.session_id}")
+            logger.info(f"[DEBUG] Sending finish session request, local_session_id: {self.context.local_session_id}")
             await self.websocket.send(finish_session_request)
             
             logger.info("[DEBUG] Finish session request sent, waiting for response")
@@ -674,15 +663,6 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             logger.error(f"Failed to send audio data: {e}")
             raise
     
-    async def _receive_server_response(self):
-        """接收服务器响应"""
-        try:
-            response = await self.websocket.recv()
-            return protocol.parse_response(response)
-        except Exception as e:
-            logger.error(f"Failed to receive server response: {e}")
-            return None
-    
     def _process_server_response(self, response_data, speech_id, output_definitions):
         """处理服务器响应数据"""
         if not response_data:
@@ -783,6 +763,21 @@ class HandlerVolcengineRealtime(HandlerBase, ABC):
             finally:
                 self.websocket = None
                 self.is_connected = False
+    
+    async def audio_task_request(self, audio: bytes) -> None:
+        """
+        发送音频任务请求到火山引擎实时语音服务
+        """
+        task_request = bytearray(
+            protocol.generate_header(message_type=protocol.CLIENT_AUDIO_ONLY_REQUEST,
+                                     serial_method=protocol.NO_SERIALIZATION))
+        task_request.extend(int(200).to_bytes(4, 'big'))
+        task_request.extend((len(str(self.context.local_session_id))).to_bytes(4, 'big'))
+        task_request.extend(str.encode(str(self.context.local_session_id)))
+        payload_bytes = gzip.compress(audio)
+        task_request.extend((len(payload_bytes)).to_bytes(4, 'big'))  # payload size(4 bytes)
+        task_request.extend(payload_bytes)
+        await self.websocket.send(task_request)
     
     def destroy_context(self, context: HandlerContext):
         context = cast(VolcengineRealtimeContext, context)
