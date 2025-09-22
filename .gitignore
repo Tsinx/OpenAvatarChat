@@ -38,3 +38,8 @@ exp/
 uv.lock
 logs/
 .lock
+
+# 数据库文件
+data/
+!data/test/
+*.db

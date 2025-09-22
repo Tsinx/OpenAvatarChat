@@ -90,12 +90,18 @@ class HandlerLLM(HandlerBase, ABC):
         context.api_key = handler_config.api_key
         context.api_url = handler_config.api_url
         context.enable_video_input = handler_config.enable_video_input
-        context.history = ChatHistory(history_length=handler_config.history_length)
+        context.history = ChatHistory(
+            history_length=handler_config.history_length,
+            summary_threshold=handler_config.history_length,  # 使用相同的阈值
+            llm_client=None  # 稍后会设置
+        )
         context.client = OpenAI(
             # 若没有配置环境变量，请用百炼API Key将下行替换为：api_key="sk-xxx",
             api_key=context.api_key,
             base_url=context.api_url,
         )
+        # 设置ChatHistory的LLM客户端
+        context.history.llm_client = context.client
         return context
     
     def start_context(self, session_context, handler_context):
