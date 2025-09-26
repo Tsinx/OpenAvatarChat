@@ -1,9 +1,26 @@
 from dataclasses import dataclass
 import re
 from typing import Literal, Optional
+import os
+import sys
 
 from loguru import logger
 from engine_utils.media_utils import ImageUtils
+
+# 知识库相关导入
+try:
+    # 添加src目录到Python路径
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    src_dir = os.path.join(current_dir, '..', '..', '..')
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    
+    from knowledge_base.api import KnowledgeBaseAPI
+    KNOWLEDGE_BASE_AVAILABLE = True
+    logger.info("✅ 知识库模块导入成功")
+except ImportError as e:
+    logger.warning(f"⚠️ 知识库模块导入失败: {e}")
+    KNOWLEDGE_BASE_AVAILABLE = False
 
 
 @dataclass
@@ -26,7 +43,8 @@ def filter_text(text):
 
 
 class ChatHistory:
-    def __init__(self, history_length, summary_threshold=None, llm_client=None):
+    def __init__(self, history_length, summary_threshold=None, llm_client=None, 
+                 knowledge_base_enabled=False, knowledge_base_db_path=None, knowledge_base_id=None):
         self.max_history_length = history_length
         self.message_history = []
         
@@ -35,6 +53,20 @@ class ChatHistory:
         self.llm_client = llm_client  # 用于生成总结的LLM客户端
         self.context_summary = ""  # 长期上下文总结变量 (代称a)
         self.summarized_count = 0  # 已总结的对话轮次数
+        
+        # 知识库相关配置
+        self.knowledge_base_enabled = knowledge_base_enabled
+        self.knowledge_base_api = None
+        self.knowledge_base_id = knowledge_base_id
+        
+        # 初始化知识库API
+        if self.knowledge_base_enabled and KNOWLEDGE_BASE_AVAILABLE:
+            try:
+                self.knowledge_base_api = KnowledgeBaseAPI(db_path=knowledge_base_db_path)
+                logger.info(f"✅ 知识库API初始化成功，数据库路径: {knowledge_base_db_path}")
+            except Exception as e:
+                logger.error(f"❌ 知识库API初始化失败: {e}")
+                self.knowledge_base_enabled = False
 
     def generate_summary(self, conversation_text: str) -> str:
         """
@@ -249,7 +281,81 @@ class ChatHistory:
         
         logger.debug(f"📚 添加最近历史消息数: {len(recent_messages)}")
         
-        # 3. 添加当前用户输入
+        # 3. 知识库检索（如果启用）
+        if self.knowledge_base_enabled and self.knowledge_base_api and self.knowledge_base_id:
+            try:
+                logger.debug("🔍 开始知识库检索...")
+                
+                # 检查API密钥
+                api_key = os.getenv("DASHSCOPE_API_KEY")
+                if not api_key:
+                    logger.warning("⚠️ 未找到DASHSCOPE_API_KEY，跳过知识库检索")
+                else:
+                    from loguru import logger as loguru_logger
+                    loguru_logger.debug(f"🔍 开始知识库检索 - 查询文本: '{chat_text}', 知识库ID: {self.knowledge_base_id}")
+                    
+                    # 直接使用文本进行语义检索
+                    search_result = self.knowledge_base_api.semantic_search_by_text(
+                        kb_id=self.knowledge_base_id,
+                        query_text=chat_text,
+                        similarity_threshold=0.1,  # 相似度阈值
+                        top_k=3,  # 返回前3个最相似的结果
+                        include_children=True
+                    )
+                    
+                    loguru_logger.debug(f"📊 知识库检索结果: success={search_result['success']}")
+                    
+                    if search_result["success"] and search_result["data"]["results"]:
+                        results = search_result["data"]["results"]
+                        loguru_logger.debug(f"🎯 知识库检索成功，找到 {len(results)} 个相关结果")
+                        
+                        for i, result in enumerate(results, 1):
+                            loguru_logger.debug(f"  结果 {i}: '{result['title']}' (相似度: {result['similarity']:.6f})")
+                        
+                        # 构建知识库上下文消息
+                        kb_context = """[知识库检索结果]
+
+以下是从知识库中检索到的相关信息，这些信息可能与用户的问题相关，也可能只是部分相关或间接相关。请你：
+
+1. 仔细分析这些检索结果与用户问题的关联性
+2. 结合你自己的知识和理解，而不是简单地复述检索内容
+3. 如果检索结果有用，请整合这些信息给出准确、完整的回答
+4. 如果检索结果不够相关或不完整，请主要依据你的知识回答，可适当参考相关部分
+5. 始终以用户的实际问题为核心，提供最有价值的回答
+
+检索到的信息如下：
+
+"""
+                        for i, result in enumerate(results, 1):
+                            kb_context += f"{i}. 标题：{result['title']}\n"
+                            kb_context += f"   内容：{result['content']}...\n"
+                            kb_context += f"   相似度：{result['similarity']:.3f}\n\n"
+                        
+                        kb_context += "请基于以上信息和你的知识，为用户提供准确、有用的回答。"
+                        
+                        # 将知识库上下文作为系统消息添加到对话中
+                        kb_msg = {
+                            "role": "system",
+                            "content": kb_context
+                        }
+                        messages.append(kb_msg)
+                        loguru_logger.debug(f"📖 添加知识库上下文到对话: {len(kb_context)} 字符")
+                    else:
+                        loguru_logger.debug("🔍 知识库检索未找到相关结果")
+                        if not search_result["success"]:
+                            loguru_logger.warning(f"⚠️ 知识库检索失败: {search_result.get('message', '未知错误')}")
+                        else:
+                            loguru_logger.debug(f"📊 检索成功但无结果，返回数据: {search_result.get('data', {})}")
+                        
+            except Exception as e:
+                from loguru import logger as loguru_logger
+                loguru_logger.error(f"❌ 知识库检索过程中发生错误: {e}")
+                import traceback
+                loguru_logger.error(f"错误详情: {traceback.format_exc()}")
+        else:
+            logger.debug("📚 知识库检索未启用或配置不完整")
+        
+        # 4. 添加当前用户输入
         if images and len(images) > 0:
             current_msg = {
                 "role": "user",

@@ -38,7 +38,7 @@ default:
       LLMOpenAICompatible:
         enabled: True
         module: llm/openai_compatible/llm_handler_openai_compatible
-        model_name: "qwen-plus"
+        model_name: "qwen-max"
         enable_video_input: False # ensure your llm support video input
         history_length: 5
         # model_name: "gemini-2.0-flash"
@@ -47,6 +47,10 @@ default:
         # api_url: 'http://127.0.0.1:11434/v1' # ollama
         # api_url: 'https://generativelanguage.googleapis.com/v1beta/openai/'
         api_key: "sk-41ba3199f74b49d7b7717e1292c85d89" # default=os.getenv("DASHSCOPE_API_KEY")
+        # 知识库配置（可选）
+        knowledge_base_enabled: true  # 是否启用知识库检索
+        knowledge_base_db_path: "data/knowledge_base.db"  # 知识库数据库路径
+        knowledge_base_id: "e7ea0383-c0d2-46b6-a99c-a5493bd53cc2"  # 知识库ID，留空表示不使用
       # Dify:
       #   enabled: True
       #   module: llm/dify/llm_handler_dify

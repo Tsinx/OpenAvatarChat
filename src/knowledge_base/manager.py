@@ -767,19 +767,29 @@ class KnowledgeBaseManager:
         Returns:
             相似度排序的结果列表，每个结果包含title、content、similarity等信息
         """
+        from loguru import logger
+        
+        logger.debug(f"🔍 Manager层语义检索 - 知识库ID: {kb_id}, 阈值: {similarity_threshold}, top_k: {top_k}")
+        
         # 验证知识库是否存在
         kb = self.get_knowledge_base(kb_id)
         if not kb:
-            logger.error(f"知识库不存在: {kb_id}")
+            logger.error(f"❌ 知识库不存在: {kb_id}")
             return []
+        
+        logger.debug(f"✅ 知识库存在: {kb.name}")
         
         # 验证查询向量维度
         if not query_embedding or len(query_embedding) != 2048:
-            logger.error(f"查询向量维度错误，期望2048维，实际{len(query_embedding) if query_embedding else 0}维")
+            logger.error(f"❌ 查询向量维度错误，期望2048维，实际{len(query_embedding) if query_embedding else 0}维")
             return []
+        
+        logger.debug(f"✅ 查询向量维度正确: {len(query_embedding)}维")
         
         # 获取所有有embedding的节点
         all_nodes = self.db.get_nodes_by_kb_id(kb_id)
+        logger.debug(f"📊 知识库中总节点数: {len(all_nodes)}")
+        
         nodes_with_embedding = []
         
         for node in all_nodes:
@@ -794,53 +804,70 @@ class KnowledgeBaseManager:
                     if embedding and len(embedding) == 2048:
                         nodes_with_embedding.append((node, embedding))
                     else:
-                        logger.warning(f"节点 {node.id} 的embedding维度不正确: {len(embedding) if embedding else 0}")
+                        logger.warning(f"⚠️ 节点 {node.id} ({node.title}) 的embedding维度不正确: {len(embedding) if embedding else 0}")
                 except (json.JSONDecodeError, TypeError) as e:
-                    logger.warning(f"节点 {node.id} 的embedding数据解析失败: {e}")
+                    logger.warning(f"⚠️ 节点 {node.id} ({node.title}) 的embedding数据解析失败: {e}")
+            else:
+                logger.debug(f"📝 节点 {node.id} ({node.title}) 没有embedding数据")
+        
+        logger.debug(f"📊 有效embedding节点数: {len(nodes_with_embedding)}")
         
         if not nodes_with_embedding:
-            logger.info(f"知识库 {kb_id} 中没有找到有效的embedding数据")
+            logger.warning(f"⚠️ 知识库 {kb_id} 中没有找到有效的embedding数据")
             return []
         
         # 计算余弦相似度
+        logger.debug(f"🧮 开始计算相似度...")
         query_vector = np.array(query_embedding)
         query_norm = np.linalg.norm(query_vector)
         
         if query_norm == 0:
-            logger.error("查询向量的模长为0，无法计算相似度")
+            logger.error("❌ 查询向量的模长为0，无法计算相似度")
             return []
         
+        logger.debug(f"✅ 查询向量模长: {query_norm:.6f}")
+        
         similarities = []
-        for node, embedding in nodes_with_embedding:
+        for i, (node, embedding) in enumerate(nodes_with_embedding):
             try:
                 node_vector = np.array(embedding)
                 node_norm = np.linalg.norm(node_vector)
                 
                 if node_norm == 0:
-                    logger.warning(f"节点 {node.id} 的向量模长为0，跳过")
+                    logger.warning(f"⚠️ 节点 {node.id} ({node.title}) 的向量模长为0，跳过")
                     continue
                 
                 # 计算余弦相似度
                 cosine_similarity = np.dot(query_vector, node_vector) / (query_norm * node_norm)
                 
+                logger.debug(f"📊 节点 {i+1}/{len(nodes_with_embedding)}: '{node.title}' - 相似度: {cosine_similarity:.6f}")
+                
                 # 过滤低于阈值的结果
                 if cosine_similarity >= similarity_threshold:
                     similarities.append((node, float(cosine_similarity)))
+                    logger.debug(f"✅ 节点 '{node.title}' 通过阈值筛选 ({cosine_similarity:.6f} >= {similarity_threshold})")
+                else:
+                    logger.debug(f"❌ 节点 '{node.title}' 未通过阈值筛选 ({cosine_similarity:.6f} < {similarity_threshold})")
                     
             except Exception as e:
-                logger.warning(f"计算节点 {node.id} 相似度时出错: {e}")
+                logger.warning(f"⚠️ 计算节点 {node.id} ({node.title}) 相似度时出错: {e}")
                 continue
+        
+        logger.debug(f"📊 通过阈值筛选的节点数: {len(similarities)}")
         
         # 按相似度降序排序
         similarities.sort(key=lambda x: x[1], reverse=True)
         
         # 取前k个结果
         top_results = similarities[:top_k]
+        logger.debug(f"🎯 最终返回结果数: {len(top_results)}")
         
         # 构建返回结果
         results = []
         for node, similarity in top_results:
             try:
+                logger.debug(f"📝 构建结果: '{node.title}' (相似度: {similarity:.6f})")
+                
                 # 获取内容
                 if include_children:
                     # 检查是否有子节点
@@ -848,12 +875,15 @@ class KnowledgeBaseManager:
                     if children:
                         # 有子节点，使用generate_markdown_text获取完整内容
                         content = self.generate_markdown_text(node.id)
+                        logger.debug(f"📖 节点 '{node.title}' 包含子节点，使用完整内容 ({len(content)} 字符)")
                     else:
                         # 没有子节点，直接使用节点内容
                         content = node.content or ""
+                        logger.debug(f"📄 节点 '{node.title}' 无子节点，使用直接内容 ({len(content)} 字符)")
                 else:
                     # 不包含子节点，直接使用节点内容
                     content = node.content or ""
+                    logger.debug(f"📄 节点 '{node.title}' 不包含子节点内容 ({len(content)} 字符)")
                 
                 result = {
                     "node_id": node.id,

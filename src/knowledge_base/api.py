@@ -13,6 +13,9 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
+import os
+import dashscope
+from http import HTTPStatus
 
 from .manager import KnowledgeBaseManager
 from .importer import CSVImporter
@@ -898,11 +901,189 @@ class KnowledgeBaseAPI:
                     "error": str(e)
                 }
     
+    def semantic_search_by_text(self, kb_id: str, query_text: str,
+                               similarity_threshold: float = 0.7, top_k: int = 10,
+                               include_children: bool = True, use_rerank: bool = True) -> Dict[str, Any]:
+        """
+        基于文本的语义检索API接口（推荐使用）
+        
+        Args:
+            kb_id: 知识库ID
+            query_text: 查询文本
+            similarity_threshold: 相似度阈值，默认0.7
+            top_k: 返回前k个结果，默认10
+            include_children: 是否包含子节点内容，默认True
+            use_rerank: 是否使用重排功能，默认True
+            
+        Returns:
+            包含检索结果的字典
+        """
+        try:
+            from loguru import logger
+            
+            logger.debug(f"🔍 开始语义检索 - 知识库ID: {kb_id}, 查询文本: '{query_text}', 阈值: {similarity_threshold}, top_k: {top_k}")
+            
+            # 参数验证
+            if not kb_id:
+                logger.error("❌ 知识库ID不能为空")
+                return {
+                    "success": False,
+                    "message": "知识库ID不能为空",
+                    "error": "kb_id is required"
+                }
+            
+            if not query_text or not query_text.strip():
+                logger.error("❌ 查询文本不能为空")
+                return {
+                    "success": False,
+                    "message": "查询文本不能为空",
+                    "error": "query_text is required"
+                }
+            
+            if not (0 <= similarity_threshold <= 1):
+                logger.error(f"❌ 相似度阈值错误: {similarity_threshold}")
+                return {
+                    "success": False,
+                    "message": "相似度阈值必须在0-1之间",
+                    "error": "similarity_threshold must be between 0 and 1"
+                }
+            
+            if top_k <= 0:
+                logger.error(f"❌ top_k参数错误: {top_k}")
+                return {
+                    "success": False,
+                    "message": "top_k必须大于0",
+                    "error": "top_k must be greater than 0"
+                }
+            
+            # 首先为查询文本生成embedding
+            logger.debug(f"📝 开始生成查询文本的embedding: '{query_text.strip()}'")
+            embedding_result = self.encode_text_embedding(query_text.strip())
+            
+            if not embedding_result["success"]:
+                logger.error(f"❌ 查询文本embedding生成失败: {embedding_result['message']}")
+                return {
+                    "success": False,
+                    "message": f"查询文本embedding生成失败: {embedding_result['message']}",
+                    "error": embedding_result.get("error", "embedding generation failed")
+                }
+            
+            query_embedding = embedding_result["data"]["embedding"]
+            logger.debug(f"✅ 查询embedding生成成功，维度: {len(query_embedding)}")
+            
+            # 如果启用重排，先获取更多候选结果并降低阈值
+            if use_rerank:
+                search_top_k = top_k * 3  # 重排时获取3倍候选结果
+                # 重排时降低相似度阈值以获得更多候选结果
+                search_threshold = max(0.2, similarity_threshold - 0.2)  # 降低0.2，但不低于0.2
+                logger.debug(f"🔄 启用重排模式 - 候选数量: {search_top_k}, 搜索阈值: {search_threshold}")
+            else:
+                search_top_k = top_k
+                search_threshold = similarity_threshold
+                logger.debug(f"🎯 直接检索模式 - 数量: {search_top_k}, 阈值: {search_threshold}")
+            
+            # 调用原有的语义检索方法
+            logger.debug(f"🔍 调用语义检索方法...")
+            search_result = self.semantic_search(
+                kb_id=kb_id,
+                query_embedding=query_embedding,
+                similarity_threshold=search_threshold,
+                top_k=search_top_k,
+                include_children=include_children
+            )
+            
+            if not search_result["success"]:
+                logger.error(f"❌ 语义检索失败: {search_result.get('message', '未知错误')}")
+                return search_result
+            
+            results = search_result["data"]["results"]
+            logger.debug(f"📊 语义检索完成，找到 {len(results)} 个候选结果")
+            
+            # 如果启用重排且有结果
+            if use_rerank and results and len(results) > 1:
+                logger.debug(f"🔄 开始对 {len(results)} 个检索结果进行重排")
+                
+                # 准备重排的文档列表
+                documents = []
+                result_mapping = {}  # 用于映射重排结果回原始结果
+                
+                for i, result in enumerate(results):
+                    # 组合标题和内容作为文档
+                    doc_text = f"{result['title']}\n{result['content']}"
+                    documents.append(doc_text)
+                    result_mapping[i] = result
+                
+                # 构建更好的重排查询
+                enhanced_query = self._build_rerank_query(query_text.strip())
+                logger.debug(f"📝 重排查询: '{enhanced_query}'")
+                
+                # 调用重排API
+                rerank_result = self.text_rerank(
+                    query=enhanced_query,
+                    documents=documents,
+                    top_n=min(top_k, len(documents))
+                )
+                
+                if rerank_result["success"]:
+                    rerank_results = rerank_result["data"]["results"]
+                    logger.debug(f"✅ 重排成功，返回 {len(rerank_results)} 个结果")
+                    
+                    # 根据重排结果重新组织返回数据
+                    reranked_final_results = []
+                    for rerank_item in rerank_results:
+                        original_index = rerank_item["index"]
+                        original_result = result_mapping[original_index]
+                        
+                        # 添加重排分数
+                        original_result["rerank_score"] = rerank_item["relevance_score"]
+                        original_result["reranked"] = True
+                        
+                        reranked_final_results.append(original_result)
+                    
+                    # 更新结果
+                    results = reranked_final_results
+                    logger.info(f"重排完成，最终返回 {len(results)} 个结果")
+                else:
+                    logger.warning(f"重排失败，使用原始检索结果: {rerank_result['message']}")
+                    # 重排失败时，截取原始结果到top_k
+                    results = results[:top_k]
+                    for result in results:
+                        result["reranked"] = False
+            else:
+                # 不使用重排或结果太少，直接截取到top_k
+                results = results[:top_k]
+                for result in results:
+                    result["reranked"] = False
+            
+            return {
+                "success": True,
+                "message": f"语义检索完成，找到{len(results)}个相似结果",
+                "data": {
+                    "kb_id": kb_id,
+                    "query_params": {
+                        "similarity_threshold": similarity_threshold,
+                        "top_k": top_k,
+                        "include_children": include_children,
+                        "use_rerank": use_rerank
+                    },
+                    "total_results": len(results),
+                    "results": results
+                }
+            }
+            
+        except Exception as e:
+            logger.error(f"基于文本的语义检索失败: {str(e)}")
+            return {
+                "success": False,
+                "message": "基于文本的语义检索失败",
+                "error": str(e)
+            }
+
     def semantic_search(self, kb_id: str, query_embedding: List[float], 
                        similarity_threshold: float = 0.7, top_k: int = 10,
                        include_children: bool = True) -> Dict[str, Any]:
         """
-        语义检索API接口
+        语义检索API接口（基于embedding向量）
         
         Args:
             kb_id: 知识库ID
@@ -989,3 +1170,117 @@ class KnowledgeBaseAPI:
                 "message": "语义检索失败",
                 "error": str(e)
             }
+
+    def text_rerank(self, query: str, documents: List[str], top_n: int = 10) -> Dict[str, Any]:
+        """
+        使用DashScope的文本重排模型对文档进行重排
+        
+        Args:
+            query: 查询文本
+            documents: 待重排的文档列表
+            top_n: 返回前N个结果，默认10
+            
+        Returns:
+            包含重排结果的字典
+        """
+        try:
+            # 检查API密钥
+            api_key = os.getenv("DASHSCOPE_API_KEY")
+            if not api_key:
+                return {
+                    "success": False,
+                    "message": "未找到DASHSCOPE_API_KEY环境变量",
+                    "error": "API key not found"
+                }
+            
+            # 参数验证
+            if not query or not query.strip():
+                return {
+                    "success": False,
+                    "message": "查询文本不能为空",
+                    "error": "query is required"
+                }
+            
+            if not documents or len(documents) == 0:
+                return {
+                    "success": False,
+                    "message": "文档列表不能为空",
+                    "error": "documents list is required"
+                }
+            
+            if top_n <= 0:
+                return {
+                    "success": False,
+                    "message": "top_n必须大于0",
+                    "error": "top_n must be greater than 0"
+                }
+            
+            # 调用DashScope文本重排API
+            logger.info(f"开始文本重排，查询: {query[:50]}..., 文档数量: {len(documents)}")
+            
+            resp = dashscope.TextReRank.call(
+                api_key=api_key,
+                model="gte-rerank-v2",
+                query=query.strip(),
+                documents=documents,
+                top_n=min(top_n, len(documents)),  # 确保不超过文档数量
+                return_documents=True
+            )
+            
+            if resp.status_code == HTTPStatus.OK:
+                results = resp.output.get("results", [])
+                logger.info(f"文本重排成功，返回 {len(results)} 个结果")
+                
+                return {
+                    "success": True,
+                    "message": f"文本重排成功，返回 {len(results)} 个结果",
+                    "data": {
+                        "results": results,
+                        "usage": resp.usage
+                    }
+                }
+            else:
+                error_msg = f"文本重排API调用失败: {resp.message}"
+                logger.error(error_msg)
+                return {
+                    "success": False,
+                    "message": error_msg,
+                    "error": resp.code
+                }
+                
+        except Exception as e:
+            logger.error(f"文本重排失败: {str(e)}")
+            return {
+                "success": False,
+                "message": "文本重排失败",
+                "error": str(e)
+            }
+    
+    def _build_rerank_query(self, original_query: str) -> str:
+        """
+        构建用于重排的增强查询
+        
+        Args:
+            original_query: 原始查询文本
+            
+        Returns:
+            增强后的查询文本
+        """
+        # 去除多余空格并转换为小写进行分析
+        query_lower = original_query.strip().lower()
+        
+        # 根据查询类型构建不同的增强查询
+        if any(keyword in query_lower for keyword in ['如何', '怎么', '怎样', '方法', '步骤']):
+            # 操作类查询
+            enhanced_query = f"请提供关于'{original_query}'的详细操作方法、步骤或解决方案"
+        elif any(keyword in query_lower for keyword in ['什么是', '定义', '概念', '含义']):
+            # 定义类查询
+            enhanced_query = f"请解释'{original_query}'的定义、概念和相关说明"
+        elif any(keyword in query_lower for keyword in ['为什么', '原因', '原理', '机制']):
+            # 原理类查询
+            enhanced_query = f"请说明'{original_query}'的原因、原理或工作机制"
+        else:
+            # 通用查询增强
+            enhanced_query = f"用户查询：'{original_query}'。请提供最相关和准确的信息回答。"
+        
+        return enhanced_query

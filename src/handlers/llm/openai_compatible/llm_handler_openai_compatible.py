@@ -16,6 +16,14 @@ from chat_engine.contexts.session_context import SessionContext
 from chat_engine.data_models.runtime_data.data_bundle import DataBundle, DataBundleDefinition, DataBundleEntry
 from handlers.llm.openai_compatible.chat_history_manager import ChatHistory, HistoryMessage
 
+# 知识库相关导入
+try:
+    from knowledge_base.api import KnowledgeBaseAPI
+    KNOWLEDGE_BASE_AVAILABLE = True
+except ImportError:
+    KNOWLEDGE_BASE_AVAILABLE = False
+    logger.warning("知识库模块不可用，知识库功能将被禁用")
+
 
 class LLMConfig(HandlerBaseConfigModel, BaseModel):
     model_name: str = Field(default="qwen-plus")
@@ -24,6 +32,10 @@ class LLMConfig(HandlerBaseConfigModel, BaseModel):
     api_url: str = Field(default=None)
     enable_video_input: bool = Field(default=False)
     history_length: int = Field(default=20)
+    # 知识库相关配置
+    knowledge_base_enabled: bool = Field(default=False)
+    knowledge_base_db_path: Optional[str] = Field(default=None)
+    knowledge_base_id: Optional[str] = Field(default=None)
 
 
 class LLMContext(HandlerContext):
@@ -41,6 +53,11 @@ class LLMContext(HandlerContext):
         self.current_image = None
         self.history = None
         self.enable_video_input = False
+        # 知识库相关属性
+        self.knowledge_base_enabled = False
+        self.knowledge_base_api = None
+        self.knowledge_base_id = None
+        self.knowledge_base_db_path = None
 
 
 class HandlerLLM(HandlerBase, ABC):
@@ -90,10 +107,26 @@ class HandlerLLM(HandlerBase, ABC):
         context.api_key = handler_config.api_key
         context.api_url = handler_config.api_url
         context.enable_video_input = handler_config.enable_video_input
+        
+        # 初始化知识库
+        context.knowledge_base_enabled = handler_config.knowledge_base_enabled and KNOWLEDGE_BASE_AVAILABLE
+        context.knowledge_base_db_path = handler_config.knowledge_base_db_path
+        if context.knowledge_base_enabled:
+            try:
+                context.knowledge_base_api = KnowledgeBaseAPI(handler_config.knowledge_base_db_path)
+                context.knowledge_base_id = handler_config.knowledge_base_id
+                logger.info(f"知识库已启用，数据库路径: {handler_config.knowledge_base_db_path}, 知识库ID: {handler_config.knowledge_base_id}")
+            except Exception as e:
+                logger.error(f"初始化知识库失败: {e}")
+                context.knowledge_base_enabled = False
+        
         context.history = ChatHistory(
             history_length=handler_config.history_length,
             summary_threshold=handler_config.history_length,  # 使用相同的阈值
-            llm_client=None  # 稍后会设置
+            llm_client=None,  # 稍后会设置
+            knowledge_base_enabled=context.knowledge_base_enabled,
+            knowledge_base_db_path=context.knowledge_base_db_path,
+            knowledge_base_id=context.knowledge_base_id
         )
         context.client = OpenAI(
             # 若没有配置环境变量，请用百炼API Key将下行替换为：api_key="sk-xxx",
@@ -144,6 +177,7 @@ class HandlerLLM(HandlerBase, ABC):
                 messages=[
                     context.system_prompt,
                 ] + current_content,
+                extra_body={"enable_search": True}, 
                 stream=True,
                 stream_options={"include_usage": True}
             )
