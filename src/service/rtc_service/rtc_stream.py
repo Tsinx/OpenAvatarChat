@@ -48,6 +48,7 @@ class RtcStream(AsyncAudioVideoStreamHandler):
         self.stream_start_delay = stream_start_delay
 
         self.chat_channel = None
+        self.recording_active = False
         self.first_audio_emitted = False
 
         self.quit = asyncio.Event()
@@ -140,11 +141,32 @@ class RtcStream(AsyncAudioVideoStreamHandler):
         if timestamp[0] / timestamp[1] < self.stream_start_delay:
             return
         _, array = frame
+        
+        # 创建数据包定义，用于添加录音信号元数据
+        data_bundle = self.client_session_delegate.input_data_definitions[EngineChannelType.AUDIO]
+        
+        # 准备元数据
+        meta_data = {}
+        
+        # 检查录音状态并添加对应的信号
+        if hasattr(self, 'recording_active'):
+            if self.recording_active and not getattr(self, '_recording_signal_sent', False):
+                # 录音刚开始，发送开始信号
+                meta_data['recording_signal'] = 'start'
+                self._recording_signal_sent = True
+                logger.info("Sending recording start signal with audio data")
+            elif not self.recording_active and getattr(self, '_recording_signal_sent', False):
+                # 录音刚结束，发送停止信号
+                meta_data['recording_signal'] = 'stop'
+                self._recording_signal_sent = False
+                logger.info("Sending recording stop signal with audio data")
+        
         self.client_session_delegate.put_data(
             EngineChannelType.AUDIO,
             array,
             timestamp,
             self.input_sample_rate,
+            meta_data=meta_data if meta_data else None
         )
 
     async def video_receive(self, frame):
@@ -222,6 +244,17 @@ class RtcStream(AsyncAudioVideoStreamHandler):
                         message['data'],
                         loopback=True
                     )
+                elif message['type'] == 'recording_control':
+                    # 处理手动录音控制信号
+                    action = message.get('action')
+                    if action == 'start':
+                        logger.info("Manual recording started")
+                        # 向手动录音处理器发送录音开始信号
+                        self.recording_active = True
+                    elif action == 'stop':
+                        logger.info("Manual recording stopped")  
+                        # 向手动录音处理器发送录音停止信号
+                        self.recording_active = False
                 # else:
 
                 # channel.send(json.dumps({"type": "chat", "unique_id": unique_id, "message": message}))

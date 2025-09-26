@@ -1,8 +1,17 @@
+import os
+import sys
+
+# 设置UTF-8编码环境变量
+os.environ['PYTHONIOENCODING'] = 'utf-8'
+os.environ['PYTHONUTF8'] = '1'
+
+# 设置默认编码为UTF-8
+if hasattr(sys, 'setdefaultencoding'):
+    sys.setdefaultencoding('utf-8')
+
 from chat_engine.chat_engine import ChatEngine
 import gradio as gr
-import os
 import argparse
-import sys
 
 import gradio
 import uvicorn
